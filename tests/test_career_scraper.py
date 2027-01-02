@@ -1,5 +1,7 @@
 """Tests for career scraper health signaling."""
 
+import json
+
 import pytest
 import requests
 
@@ -1957,3 +1959,150 @@ def test_search_adapters_accept_confirmed_empty_results(monkeypatch, adapter):
     assert result.healthy
     assert result.status == 'empty'
     assert result.candidate_count == 0
+
+
+@pytest.mark.parametrize("ats", ["greenhouse", "ashby"])
+def test_board_response_without_jobs_is_not_a_healthy_empty_feed(monkeypatch, ats):
+    scraper = cs.CareerScraper()
+
+    class Response:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {"error": "board unavailable"}
+
+    monkeypatch.setattr(scraper.session, "get", lambda *a, **kw: Response())
+    result = scraper._scrape_company("Acme", {
+        "ats": ats, "ats_id": "acme", "url": "https://example.com/careers",
+    })
+    assert result.status == "parse_failure"
+    assert not result.jobs
+
+
+def test_greenhouse_program_filter_excludes_unrelated_company_jobs(monkeypatch):
+    scraper = cs.CareerScraper()
+
+    class Response:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {"meta": {"total": 3}, "jobs": [
+                {"id": n, "title": "Software Engineer, New Grad",
+                 "location": {"name": "Seattle, WA"},
+                 "metadata": [{"name": "Program", "value": value}]}
+                for n, value in enumerate([["Starlink"], ["SpaceXSI"], "SpaceXSI"], 1)
+            ]}
+
+    monkeypatch.setattr(scraper.session, "get", lambda *a, **kw: Response())
+    result = scraper._scrape_company("xAI", {
+        "ats": "greenhouse", "ats_id": "spacex",
+        "url": "https://spacexsi.com/careers", "greenhouse_program": "SpaceXSI",
+    })
+    assert result.healthy
+    assert result.candidate_count == 2
+    assert [j.url.rsplit("/", 1)[-1] for j in result.jobs] == ["2", "3"]
+    assert all("/boards/spacex/" in j.description_url for j in result.jobs)
+
+
+@pytest.mark.parametrize("failure", ["request", "missing_metadata"])
+def test_greenhouse_program_filter_never_falls_back_to_unfiltered_html(monkeypatch, failure):
+    scraper = cs.CareerScraper()
+
+    class Response:
+        def raise_for_status(self):
+            if failure == "request":
+                raise requests.RequestException("unavailable")
+
+        def json(self):
+            return {"jobs": [{"id": 1, "title": "Software Engineer, New Grad"}]}
+
+    monkeypatch.setattr(scraper.session, "get", lambda *a, **kw: Response())
+    monkeypatch.setattr(scraper, "_scrape_generic", lambda *a: pytest.fail("unfiltered fallback"))
+    result = scraper._scrape_company("xAI", {
+        "ats": "greenhouse", "ats_id": "spacex",
+        "url": "https://spacexsi.com/careers", "greenhouse_program": "SpaceXSI",
+    })
+    assert not result.healthy
+    assert not result.jobs
+
+
+@pytest.mark.parametrize("failure", [None, "missing_total", "empty_page", "repeated_page", "changed_total", "incomplete_row"])
+def test_ibm_search_verifies_every_page(monkeypatch, failure):
+    scraper = cs.CareerScraper()
+    offsets = []
+
+    class Response:
+        def __init__(self, offset):
+            self.offset = offset
+
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            n = 1 if failure == "repeated_page" else self.offset + 1
+            posting = {
+                "id": str(n), "url": f"https://careers.ibm.com/job/{n}",
+                "title": "Software Engineer, New Grad" if self.offset else "Senior Software Engineer",
+                "description": "Build Confluent products",
+                "docattributes": [{"field_keyword_19": "Seattle, WA, United States"}],
+            }
+            if failure == "incomplete_row":
+                posting.pop("url")
+            page = [] if self.offset and failure == "empty_page" else [posting]
+            data = {"searchresultlist": page, "totalresults": 2}
+            if failure == "missing_total":
+                data.pop("totalresults")
+            elif self.offset and failure == "changed_total":
+                data["totalresults"] = 3
+            return {"resultset": {"searchresults": data}}
+
+    def get(url, params, **kwargs):
+        offsets.append(params["fr"])
+        return Response(params["fr"])
+
+    monkeypatch.setattr(scraper.session, "get", get)
+    result = scraper._scrape_ibm_search("Confluent", "confluent", "confluent")
+    if failure:
+        assert result.status == "parse_failure"
+        assert not result.jobs
+    else:
+        assert offsets == [0, 1]
+        assert result.candidate_count == 2
+        assert [j.url for j in result.jobs] == ["https://careers.ibm.com/job/2"]
+
+
+@pytest.mark.parametrize("failure", [None, "missing_browser", "missing_roles", "incomplete_role", "duplicate_role"])
+def test_shopify_reads_roles_beyond_visible_page_and_rejects_incomplete_data(monkeypatch, failure):
+    scraper = cs.CareerScraper()
+    roles = [
+        {"title": "Senior Software Engineer", "href": f"/careers/role_{n}", "location": "Seattle, WA"}
+        for n in range(25)
+    ]
+    roles.append({"title": "Software Engineer, New Grad", "href": "/careers/new-grad_26", "location": "Seattle, WA"})
+    if failure == "incomplete_role":
+        roles[-1].pop("location")
+    elif failure == "duplicate_role":
+        roles[-1]["href"] = roles[0]["href"]
+    payload = {"h": {"role-browser": {"exportName": "RoleBrowser", "props": {"roles": roles}}}}
+    if failure == "missing_browser":
+        payload["h"] = {}
+    elif failure == "missing_roles":
+        payload["h"]["role-browser"]["props"] = {}
+
+    class Response:
+        text = '<script id="rmx-data" type="application/json">' + json.dumps(payload) + '</script>'
+
+        def raise_for_status(self):
+            pass
+
+    monkeypatch.setattr(scraper.session, "get", lambda *a, **kw: Response())
+    result = scraper._scrape_structured_html("Shopify", "https://www.shopify.com/careers", "shopify")
+    if failure:
+        assert result.status == "parse_failure"
+        assert not result.jobs
+    else:
+        assert result.healthy
+        assert result.candidate_count == 26
+        assert [j.title for j in result.jobs] == ["Software Engineer, New Grad"]

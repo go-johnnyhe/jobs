@@ -2,6 +2,7 @@
 
 from collections import Counter
 import json
+from pathlib import Path
 import re
 import sqlite3
 import sys
@@ -726,7 +727,7 @@ def test_end_to_end_runs_with_state_file(monkeypatch, tmp_path):
         assert run("--mode", "auto") == 0
         assert discord.batches == []
         assert server.requests == []
-        saved = json.loads(open(state, encoding="utf-8").read())
+        saved = json.loads(Path(state).read_text(encoding="utf-8"))
         assert len(saved["jobs"]) == 4
         assert {job["suppressed_reason"] for job in saved["jobs"]} == {"baseline"}
         assert "fresh_install" not in saved["meta"]
@@ -751,7 +752,7 @@ def test_end_to_end_runs_with_state_file(monkeypatch, tmp_path):
         assert run("--mode", "fast") == 0
         assert discord.batches[-1] == ["Software Engineer 4"]
         assert sent_titles(server) == ["Software Engineer 3"]
-        saved_state = json.loads(open(state, encoding="utf-8").read())
+        saved_state = json.loads(Path(state).read_text(encoding="utf-8"))
         saved = {job["title"]: job for job in saved_state["jobs"]}
         assert saved["Software Engineer 4"]["notified"] == DELIVERED
         assert saved["Software Engineer 4"]["assistant_notified"] == PENDING
@@ -773,9 +774,9 @@ def test_end_to_end_runs_with_state_file(monkeypatch, tmp_path):
 
         # Run 6: a quiet fast run leaves the state file byte-identical, so the
         # state branch gets no commit.
-        before = open(state, encoding="utf-8").read()
+        before = Path(state).read_text(encoding="utf-8")
         assert run("--mode", "fast") == 0
-        assert open(state, encoding="utf-8").read() == before
+        assert Path(state).read_text(encoding="utf-8") == before
 
 
 def test_state_file_is_checkpointed_after_each_delivered_batch(monkeypatch, tmp_path):
@@ -866,7 +867,7 @@ def test_first_run_after_migration_does_not_flood(monkeypatch, tmp_path):
     assert [job["title"] for p in assistant.payloads for job in p["jobs"]] == [
         "Software Engineer 3", "Software Engineer 501",
     ]
-    saved = json.loads(open(state, encoding="utf-8").read())
+    saved = json.loads(Path(state).read_text(encoding="utf-8"))
     assert "migrated_legacy_db" in saved["meta"]
     reasons = Counter(job["suppressed_reason"] for job in saved["jobs"])
     assert reasons["baseline"] == 30
@@ -946,7 +947,7 @@ def test_unhealthy_career_scan_is_retried_on_the_next_auto_run(monkeypatch, tmp_
 
     feeds.careers_healthy = False
     assert run("a") == 0
-    assert "last_full_scan_at" not in json.loads(open(state, encoding="utf-8").read())["meta"]
+    assert "last_full_scan_at" not in json.loads(Path(state).read_text(encoding="utf-8"))["meta"]
     assert run("b") == 0
     assert feeds.career_calls == 2
 

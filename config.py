@@ -111,9 +111,10 @@ COMPANIES = {
         "ats_id": "datadog",
     },
     "Confluent": {
-        "url": "https://careers.confluent.io/jobs/engineering?engineering=engineering",
-        "ats": "ashby",
-        "ats_id": "confluent",
+        "url": "https://www.ibm.com/careers/search?q=confluent",
+        "ats": "ibm_search",
+        "search_query": "confluent",
+        "required_posting_term": "confluent",
     },
     "CockroachLabs": {
         "url": "https://boards.greenhouse.io/cockroachlabs",
@@ -357,8 +358,9 @@ COMPANIES = {
         "ats_id": "twilio",
     },
     "Miro": {
-        "url": "https://miro.com/careers/open-positions/",
-        "ats": "miro",
+        "url": "https://miro.com/careers/",
+        "ats": "greenhouse",
+        "ats_id": "realtimeboardglobal",
     },
     "Retool": {
         "url": "https://retool.com/careers",
@@ -447,9 +449,11 @@ COMPANIES = {
         "ats_id": "openai",
     },
     "xAI": {
-        "url": "https://x.ai/careers",
+        # xAI's official careers page now links to the SpaceXSI program.
+        "url": "https://spacexsi.com/careers",
         "ats": "greenhouse",
-        "ats_id": "xai",
+        "ats_id": "spacex",
+        "greenhouse_program": "SpaceXSI",
     },
     "ScaleAI": {
         "url": "https://scale.com/careers",
@@ -485,9 +489,10 @@ COMPANIES = {
         "ats": "workday",
     },
     "ServiceNow": {
-        "url": "https://careers.servicenow.com/en/jobs/",
-        "ats": "smartrecruiters",
-        "ats_id": "ServiceNow",
+        # The former SmartRecruiters board now contains only one leftover job.
+        # The current site blocks paginated requests; report incomplete coverage.
+        "url": "https://careers.servicenow.com/jobs/",
+        "ats": "internal",
     },
     "Palantir": {
         "url": "https://www.palantir.com/careers/",

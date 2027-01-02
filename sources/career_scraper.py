@@ -116,6 +116,7 @@ class CareerScraper:
                     company_name,
                     url,
                     board_id=config.get("ats_id"),
+                    required_program=config.get("greenhouse_program"),
                 )
             elif ats == "lever":
                 return self._scrape_lever(
@@ -249,6 +250,7 @@ class CareerScraper:
         company_name: str,
         url: str,
         board_id: Optional[str] = None,
+        required_program: Optional[str] = None,
     ) -> ScrapeResult:
         """Scrape jobs from Greenhouse-powered career pages."""
         jobs = []
@@ -267,7 +269,7 @@ class CareerScraper:
                 )
                 response.raise_for_status()
                 data = response.json()
-                postings = data.get("jobs", [])
+                postings = data.get("jobs")
                 advertised_total = data.get("meta", {}).get("total")
                 if not isinstance(postings, list):
                     raise ValueError("missing Greenhouse jobs")
@@ -284,6 +286,20 @@ class CareerScraper:
                         ),
                     )
 
+                if required_program:
+                    tagged = [
+                        (posting, field.get("value"))
+                        for posting in postings
+                        for field in (posting.get("metadata") or [])
+                        if field.get("name") == "Program"
+                    ]
+                    if postings and not tagged:
+                        raise ValueError("missing Greenhouse Program metadata")
+                    postings = [
+                        posting for posting, value in tagged
+                        if required_program in (value if isinstance(value, list) else [value])
+                    ]
+
                 for job_data in postings:
                     job = self._parse_greenhouse_job(company_name, job_data, board_id)
                     if job and self._matches_criteria(job):
@@ -291,6 +307,9 @@ class CareerScraper:
                 return self._success_result(jobs, len(postings))
             except requests.RequestException as e:
                 request_error = f"{company_name} ({api_url}): {e}"
+                if required_program:
+                    # Generic HTML cannot preserve a shared board's program filter.
+                    return ScrapeResult(status="request_failure", error=request_error)
                 # Fall back to HTML scraping
                 fallback_result = self._scrape_generic(company_name, url)
                 if fallback_result.healthy:
@@ -446,7 +465,7 @@ class CareerScraper:
             response = self.session.get(api_url, timeout=30)
             response.raise_for_status()
             data = response.json()
-            postings = data.get("jobs", [])
+            postings = data.get("jobs")
             if not isinstance(postings, list):
                 raise ValueError("missing Ashby jobs")
             jobs = []
@@ -1337,7 +1356,7 @@ class CareerScraper:
         query: str,
         required_term: str,
     ) -> ScrapeResult:
-        """Scrape IBM careers search for current HashiCorp-branded roles."""
+        """Scrape IBM careers search for roles with the requested brand."""
         api_url = (
             "https://www-api.ibm.com/search/api/v1/ibmcom/"
             "appid/careers/responseFormat/json"
@@ -1373,25 +1392,33 @@ class CareerScraper:
                 results = response.json().get("resultset", {}).get(
                     "searchresults", {}
                 )
-                page = results.get("searchresultlist", [])
-                total = int(results.get("totalresults", 0))
+                page = results.get("searchresultlist")
+                page_total = int(results["totalresults"])
+                if page_total < 0 or (total is not None and page_total != total):
+                    raise ValueError("invalid or changing IBM total")
+                total = page_total
                 if not isinstance(page, list):
                     raise ValueError("missing search result list")
                 if not page and offset < total:
                     raise ValueError(f"empty page before {total} advertised jobs")
                 for posting in page:
                     posting_id = posting.get("id") or posting.get("url")
-                    if posting_id:
-                        postings_by_id[str(posting_id)] = posting
+                    if not posting_id or not posting.get("title") or not posting.get("url"):
+                        raise ValueError("incomplete IBM job record")
+                    if str(posting_id) in postings_by_id:
+                        raise ValueError("repeated IBM job record")
+                    postings_by_id[str(posting_id)] = posting
                 offset += len(page)
                 if not page:
                     break
+            if len(postings_by_id) != total:
+                raise ValueError(f"parsed {len(postings_by_id)}/{total} IBM jobs")
         except requests.RequestException as e:
             return ScrapeResult(
                 status="request_failure",
                 error=f"{company_name} ({api_url}): {e}",
             )
-        except (TypeError, ValueError) as e:
+        except (KeyError, TypeError, ValueError) as e:
             return ScrapeResult(
                 status="parse_failure",
                 error=f"{company_name} ({api_url}): invalid job response ({e})",
@@ -2283,10 +2310,15 @@ class CareerScraper:
                 status="request_failure",
                 error=f"{company_name} ({url}): {e}",
             )
+        except (KeyError, TypeError, ValueError) as e:
+            return ScrapeResult(
+                status="parse_failure",
+                error=f"{company_name} ({url}): invalid structured jobs ({e})",
+            )
 
         postings_by_url = {job.url: job for job in postings if job.url}
         candidate_count = len(postings_by_url)
-        if candidate_count == 0:
+        if candidate_count == 0 and expected_total != 0:
             return ScrapeResult(
                 status="parse_failure",
                 error=f"{company_name} ({url}): no structured job records found",
@@ -2439,6 +2471,31 @@ class CareerScraper:
 
     def _parse_shopify_html(self, company_name, soup, url):
         jobs = []
+        data_node = soup.select_one("#rmx-data")
+        if data_node:
+            # The visible page contains only the first 25 roles. The role
+            # browser's props contain all roles, including those behind Load more.
+            islands = json.loads(data_node.get_text())["h"]
+            browser = next(
+                (item for item in islands.values() if item.get("exportName") == "RoleBrowser"),
+                None,
+            )
+            if not browser:
+                raise ValueError("missing Shopify RoleBrowser")
+            roles = browser["props"]["roles"]
+            if not isinstance(roles, list):
+                raise ValueError("missing Shopify roles")
+            for role in roles:
+                if not all(role.get(key) for key in ("title", "href", "location")):
+                    raise ValueError("incomplete Shopify role")
+                jobs.append(Job(
+                    company=company_name,
+                    title=role["title"],
+                    url=urljoin(url, role["href"]),
+                    location=role["location"],
+                    source="career_page",
+                ))
+            return jobs, len(roles)
         for link in soup.select("a[href^='/careers/']"):
             href = link.get("href", "")
             if not re.search(r"_[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$", href):

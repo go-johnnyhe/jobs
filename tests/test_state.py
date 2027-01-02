@@ -371,6 +371,8 @@ def test_merge_never_makes_a_handled_job_pending_again(tmp_path):
 
     def base(storage):
         storage.add_jobs(jobs)
+        with sqlite3.connect(storage.db_path) as conn:
+            conn.execute("UPDATE seen_jobs SET first_seen = ?", (NOW.isoformat(),))
 
     def ours(storage):
         base(storage)
